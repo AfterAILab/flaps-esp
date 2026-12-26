@@ -1,3 +1,4 @@
+#include <mutex>
 #include <Wire.h>
 #include <Arduino_JSON.h>
 #include "FlapFunctions.h"
@@ -5,6 +6,7 @@
 #include "utils.h"
 #include "env.h"
 #include "letters.h"
+#include "extraTurn.h"
 #include "nvsUtils.h"
 
 /**
@@ -22,6 +24,21 @@ UnitState pendingUpdates[MAX_NUM_UNITS];
  */
 String pendingUpdatesSerialized = "";
 
+/**
+ * @purpose Units whose pending update has not been sent yet
+ */
+bool unitUpdateStaged[MAX_NUM_UNITS];
+
+/**
+ * @purpose Guard pendingUpdates, unitUpdateStaged and pendingUpdatesSerialized, which the web server task and loop() share. Never hold it during I2C.
+ */
+static std::mutex pendingUpdatesMutex;
+
+/**
+ * @purpose The letter each unit was last sent to
+ */
+static UnitMove unitMoves[MAX_NUM_UNITS];
+
 
 /**
  * @purpose The user set current time of the day in minutes
@@ -34,41 +51,65 @@ int offlineClockBasisInMinutes = 0;
 unsigned long offlineClockBasisSetAt = 0;
 
 /**
- * @caller Offline mode offset setting handler and magnet setting handler
- * @purpose Quickly write to the scratchpad of unit states. Update the pending updates serialized string cache, too.
+ * @caller POST /unit handler, offline mode offset setting handler and magnet setting handler
+ * @purpose Stage an update of one unit. Ignored if the unit has never responded (its real settings are unknown) or nothing changes.
  */
-void setPendingUpdates(UnitState *desiredUnitStates)
+void stageUnitUpdate(int unitAddr, int offset, int magneticZeroPositionLetterIndex)
 {
-  for (int i = 0; i < MAX_NUM_UNITS; i++)
+  if (unitAddr < 0 || unitAddr >= MAX_NUM_UNITS)
   {
-    pendingUpdates[i] = desiredUnitStates[i];
+    return;
   }
-  updatePendingUpdatesSerialized();
-}
-
-/**
- * @caller POST /unit handler
- * @purpose Get a scratchpad for unit states
- */
-UnitState *getPendingUpdates()
-{
-  return pendingUpdates;
+  std::lock_guard<std::mutex> lock(pendingUpdatesMutex);
+  UnitState &pending = pendingUpdates[unitAddr];
+  if (pending.lastResponseAtMillis == 0 || (pending.offset == offset && pending.magneticZeroPositionLetterIndex == magneticZeroPositionLetterIndex))
+  {
+    return;
+  }
+  pending.offset = offset;
+  pending.magneticZeroPositionLetterIndex = magneticZeroPositionLetterIndex;
+  unitUpdateStaged[unitAddr] = true;
 }
 
 /**
  * @caller loop() in ESP.ino
- * @purpose Apply the scratchpad of unit states to the actual unit states when ESP has enough time, i.e. not in the middle of an web API handling but in the main loop.
+ * @purpose Tell whether any unit has an update waiting to be sent
+ */
+bool hasStagedUnitUpdates()
+{
+  std::lock_guard<std::mutex> lock(pendingUpdatesMutex);
+  for (int i = 0; i < MAX_NUM_UNITS; i++)
+  {
+    if (unitUpdateStaged[i])
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * @caller loop() in ESP.ino
+ * @purpose Send the staged updates to the units when ESP has enough time, i.e. not in the middle of an web API handling but in the main loop.
  */
 void applyPendingUpdates()
 {
-  int numUnits = getNvsInt(PARAM_NUM_UNITS, 1);
-
-  for (int i = 0; i < numUnits; i++)
+  for (int address = 0; address < MAX_NUM_UNITS; address++)
   {
-    int address = pendingUpdates[i].unitAddr;
-    int offset = pendingUpdates[i].offset;
-    int magneticZeroPositionLetterUpdateIndex = pendingUpdates[i].magneticZeroPositionLetterIndex;
+    int offset;
+    int magneticZeroPositionLetterUpdateIndex;
+    {
+      std::lock_guard<std::mutex> lock(pendingUpdatesMutex);
+      if (!unitUpdateStaged[address])
+      {
+        continue;
+      }
+      unitUpdateStaged[address] = false;
+      offset = pendingUpdates[address].offset;
+      magneticZeroPositionLetterUpdateIndex = pendingUpdates[address].magneticZeroPositionLetterIndex;
+    }
 
+    unitMoves[address] = {}; // The unit calibrates and stops at blank
     Serial.printf("Updating unit %d\n", address);
     Wire.beginTransmission(address);
     Wire.write(COMMAND_UPDATE_OFFSET);
@@ -114,12 +155,23 @@ void writeToUnit(int address, int letter, int flapRpm)
 
 /**
  * @caller setup() and loop() in ESP.ino
- * @purpose Decompose a message into individual letters and send each letter to a flap unit at a given RPM
+ * @purpose Decompose a message into individual letters and send each letter to a flap unit at a given RPM.
+ * Short moves go by a far letter, so call this repeatedly, after fetchAndSetUnitStates(), until it returns true: every unit has its final letter.
  */
-void showMessage(String message)
+bool showMessage(String message)
 {
   Serial.println("Entering showMessage function");
-  int flapRpm = getNvsInt(PARAM_RPM);
+  int flapRpm = getNvsInt(PARAM_RPM, DEFAULT_RPM);
+  if (flapRpm < MIN_RPM || flapRpm > MAX_RPM)
+  {
+    flapRpm = DEFAULT_RPM; // An RPM of 0 locks up the units
+  }
+
+  int minDirectMove = getNvsInt(PARAM_MIN_DIRECT_MOVE, DEFAULT_MIN_DIRECT_MOVE);
+  if (minDirectMove < 1 || minDirectMove > MAX_MIN_DIRECT_MOVE)
+  {
+    minDirectMove = DEFAULT_MIN_DIRECT_MOVE; // Above the maximum, a unit would go from one far letter to the next forever
+  }
 
   // Format string per alignment choice
   String alignment = getNvsString(PARAM_ALIGNMENT);
@@ -139,6 +191,7 @@ void showMessage(String message)
 
   int numUnits = getNvsInt(PARAM_NUM_UNITS, 1);
   Serial.printf("rpm: %d, numUnits: %d, input message: %s, aligned message: %s\n", flapRpm, numUnits, message.c_str(), alignedMessage.c_str());
+  bool allSent = true;
   for (int i = 0; i < numUnits; i++)
   {
     char letter = alignedMessage[i];
@@ -154,9 +207,12 @@ void showMessage(String message)
     // only write to unit if char exists in letter array
     if (letterPosition != -1)
     {
-      writeToUnit(i, letterPosition, flapRpm);
+      int letterToSend = nextLetterToSend(unitMoves[i], letterPosition, minDirectMove, fetchedStates[i].rotating, millis());
+      writeToUnit(i, letterToSend, flapRpm);
+      allSent = allSent && letterToSend == letterPosition;
     }
   }
+  return allSent;
 }
 
 /**
@@ -199,7 +255,7 @@ void showOfflineClock()
  */
 UnitState fetchUnitState(int unitAddr)
 {
-  int bytesRead = Wire.requestFrom(unitAddr, ANSWER_SIZE, true);
+  int bytesRead = Wire.requestFrom(unitAddr, (int)ANSWER_SIZE, (int)true);
 
   if (bytesRead != ANSWER_SIZE)
   {
@@ -228,7 +284,18 @@ void fetchAndSetUnitStates()
   {
     fetchedStates[i] = fetchUnitState(i);
   }
-  setPendingUpdates(fetchedStates);
+  {
+    std::lock_guard<std::mutex> lock(pendingUpdatesMutex);
+    for (int i = 0; i < numUnits; i++)
+    {
+      // Keep an update that is still waiting to be sent
+      if (!unitUpdateStaged[i])
+      {
+        pendingUpdates[i] = fetchedStates[i];
+      }
+    }
+  }
+  updatePendingUpdatesSerialized();
 }
 
 /**
@@ -248,6 +315,7 @@ UnitState *getFetchedStates()
  */
 void updatePendingUpdatesSerialized()
 {
+  std::lock_guard<std::mutex> lock(pendingUpdatesMutex);
   JSONVar j;
   int numUnits = getNvsInt(PARAM_NUM_UNITS, 1);
   if (numUnits <= 0)
@@ -260,7 +328,7 @@ void updatePendingUpdatesSerialized()
     for (int i = 0; i < numUnits; i++)
     {
       UnitState pendingUpdate = pendingUpdates[i];
-      j["avrs"][i]["unitAddr"] = pendingUpdate.unitAddr;
+      j["avrs"][i]["unitAddr"] = i; // Not pendingUpdate.unitAddr, which is 0 until the unit responds
       j["avrs"][i]["rotating"] = pendingUpdate.rotating;
       j["avrs"][i]["magneticZeroPositionLetterIndex"] = pendingUpdate.magneticZeroPositionLetterIndex;
       j["avrs"][i]["offset"] = pendingUpdate.offset;
@@ -278,6 +346,7 @@ void updatePendingUpdatesSerialized()
  */
 String getPendingUpdatesSerialized()
 {
+  std::lock_guard<std::mutex> lock(pendingUpdatesMutex);
   return pendingUpdatesSerialized;
 }
 
@@ -288,6 +357,7 @@ String getPendingUpdatesSerialized()
  */
 String getOffsetsInString()
 {
+  std::lock_guard<std::mutex> lock(pendingUpdatesMutex);
   String offsetString = "[";
   int numUnits = getNvsInt(PARAM_NUM_UNITS, 1);
   for (int i = 0; i < numUnits; i++)

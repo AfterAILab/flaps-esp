@@ -209,6 +209,9 @@ export default function App() {
 								<Form.Item name="rpm" label="RPM">
 									<InputNumber min={1} max={12} />
 								</Form.Item>
+								<Form.Item name="minDirectMove" label="Extra Turn Below (flaps)" extra="Shorter moves make an extra turn, so that the flap drops. 1 turns it off.">
+									<InputNumber min={1} max={23} precision={0} />
+								</Form.Item>
 								<Form.Item name="text" label="Text" hidden={selectedMode !== 'text'} >
 									<Input
 										showCount

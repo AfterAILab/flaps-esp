@@ -25,18 +25,29 @@ bool initWiFiSTA()
   bool useStaticIP = ipAssignment == "static";
   if (useStaticIP)
   {
-    String localIpStr = getNvsString("localIp", "192.168.10.123");
+    String localIpStr = getNvsString("ip", "192.168.10.123");
     String gatewayStr = getNvsString("gateway", "192.168.10.1");
     String subnetStr = getNvsString("subnet", "255.255.255.0");
-    localIpStr = String("192.168.10.123");
-    Serial.print("Setting static IP address to ");
-    Serial.println(localIpStr);
-    IPAddress localIp(localIpStr.c_str());
-    IPAddress gateway(gatewayStr.c_str());
-    IPAddress subnet(subnetStr.c_str());
-    if (!WiFi.config(localIp, gateway, subnet))
+    IPAddress localIp;
+    IPAddress gateway;
+    IPAddress subnet;
+    IPAddress dns;
+    if (!localIp.fromString(localIpStr.c_str()) || !gateway.fromString(gatewayStr.c_str()) || !subnet.fromString(subnetStr.c_str()))
     {
-      Serial.println("STA with static IP address assignment failed to configure");
+      Serial.println("Invalid static IP settings, using DHCP");
+    }
+    else
+    {
+      if (!dns.fromString(getNvsString("dns").c_str()))
+      {
+        dns = gateway; // Most home routers also serve DNS
+      }
+      Serial.print("Setting static IP address to ");
+      Serial.println(localIpStr);
+      if (!WiFi.config(localIp, gateway, subnet, dns))
+      {
+        Serial.println("STA with static IP address assignment failed to configure");
+      }
     }
   }
   WiFi.begin(ssid, password);
@@ -91,10 +102,12 @@ int initWiFi(int requestedOperationMode)
     if (success)
     {
       Serial.println("Wi-Fi initialized in AP mode");
+      Serial.println(WiFi.localIP());
     }
     else
     {
       Serial.println("Failed to initialize Wi-Fi in AP mode");
+      operationMode = OPERATION_MODE_OFF;
     }
     break;
   case OPERATION_MODE_STA:
@@ -102,6 +115,7 @@ int initWiFi(int requestedOperationMode)
     if (success)
     {
       Serial.println("Wi-Fi initialized in STA mode");
+      Serial.println(WiFi.localIP());
     }
     else
     {
@@ -111,10 +125,12 @@ int initWiFi(int requestedOperationMode)
       if (success)
       {
         Serial.println("Wi-Fi initialized in AP mode");
+        Serial.println(WiFi.localIP());
       }
       else
       {
         Serial.println("Failed to initialize Wi-Fi in AP mode, too");
+        operationMode = OPERATION_MODE_OFF;
       }
     }
     break;
@@ -122,7 +138,10 @@ int initWiFi(int requestedOperationMode)
     WiFi.mode(WIFI_OFF);
     Serial.println("Offline mode. Shut down Wi-Fi.");
     break;
+  case OPERATION_MODE_FOLLOWER:
+    WiFi.mode(WIFI_OFF);
+    Serial.println("Follower mode. Shut down Wi-Fi.");
+    break;
   }
-  Serial.println(WiFi.localIP());
   return operationMode;
 }

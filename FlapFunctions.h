@@ -11,11 +11,11 @@ struct UnitState {
     unsigned long lastResponseAtMillis; // millis() when the last response was received. Wraps around every 49 days.
 };
 
-void showMessage(String message);
+bool showMessage(String message);
 void setOfflineClock(char *clock);
 void showOfflineClock();
-UnitState *getPendingUpdates();
-void setPendingUpdates(UnitState *unitStates);
+void stageUnitUpdate(int unitAddr, int offset, int magneticZeroPositionLetterIndex);
+bool hasStagedUnitUpdates();
 UnitState *getFetchedStates();
 void fetchAndSetUnitStates();
 String getPendingUpdatesSerialized();

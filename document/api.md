@@ -43,6 +43,7 @@ Returns the current display configuration.
 {
 	"alignment": "string", // Text alignment ("left", "center", "right")
 	"rpm": "number", // Rotation speed in RPM (1-12)
+	"minDirectMove": "number", // Moves of fewer flaps than this make an extra turn (1-23, 1 = never)
 	"mode": "string", // Display mode ("text", "date", "clock")
 	"numUnits": "number", // Number of connected display units (0-128)
 	"text": "string" // Text to display (meaningful only if mode="text")
@@ -59,6 +60,7 @@ Updates display configuration.
 {
 	"alignment": "string", // Optional: Text alignment
 	"rpm": "number", // Optional: Rotation speed
+	"minDirectMove": "number", // Optional: Shortest move, in flaps, made without an extra turn
 	"mode": "string", // Optional: Display mode
 	"numUnits": "number", // Optional: Number of units
 	"text": "string" // Optional: Text to display (required if mode="text")
@@ -204,11 +206,12 @@ Triggers ESP chip restart.
 
 ## Operation Modes
 
-The device supports three operation modes:
+The device supports four operation modes:
 
 - `STA` (0) - Station mode (connects to WiFi)
 - `AP` (1) - Access Point mode (creates WiFi network)
 - `OFF` (2) - Offline mode (no WiFi)
+- `FOLLOWER` (3) - Follower mode (no WiFi, and the ESP does not drive the units). Hold the mode button for 10 seconds to leave it.
 
 ## Rate Limiting
 

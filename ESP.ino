@@ -19,13 +19,70 @@
 #include "I2C.h"
 #include "morseCode.h"
 
-bool unitUpdateFlag = false;
+unsigned long lastWifiRetryMillis = 0;
 long previousFlapMillis = 0;
 
 // Create AsyncWebServer object on port 80
 AsyncWebServer server(80);
+bool serverIsRunning = false;
 
 int operationMode;
+
+/**
+ * @caller setup() and loop()
+ * @purpose Initialize WiFi in the requested mode and, once online, sync the time. Returns the mode actually entered.
+ */
+int startOperationMode(int requestedOperationMode)
+{
+  int mode = initWiFi(requestedOperationMode);
+  if (mode == OPERATION_MODE_STA)
+  {
+    waitForSync(10); // Wait for 10 seconds to sync time
+    applyUserTimezone();
+  }
+  lastWifiRetryMillis = millis();
+  return mode;
+}
+
+/**
+ * @caller showIpAddress()
+ * @purpose Wait until no unit reports that it is moving. Units also report this while calibrating after power-up.
+ * If a message is given, keep sending it until every unit has got its final letter.
+ */
+void waitForUnitsToStop(String message = "")
+{
+  unsigned long startedAtMillis = millis();
+  bool anyRotating;
+  do
+  {
+    delay(500); // Also gives the units time to start moving
+    fetchAndSetUnitStates();
+    anyRotating = message.length() > 0 && !showMessage(message);
+    for (int i = 0; i < MAX_NUM_UNITS; i++)
+    {
+      anyRotating = anyRotating || getFetchedStates()[i].rotating;
+    }
+  } while (anyRotating && millis() - startedAtMillis < UNITS_STOP_TIMEOUT_MILLIS);
+}
+
+/**
+ * @caller setup()
+ * @purpose Show the IP address, in several parts if it is longer than the display
+ */
+void showIpAddress()
+{
+  String ip = WiFi.localIP().toString();
+  int numUnits = max(1, getNvsInt(PARAM_NUM_UNITS, 1));
+  waitForUnitsToStop();
+  for (int start = 0; start < ip.length(); start += numUnits)
+  {
+    String part = ip.substring(start, start + numUnits);
+    showMessage(part);
+    waitForUnitsToStop(part);
+    // Delay for the user to read it
+    delay(5000);
+  }
+}
 
 void setup()
 {
@@ -38,16 +95,10 @@ void setup()
   // LED_PIN=HIGH means start of setup
   digitalWrite(LED_PIN, HIGH);
 
-  operationMode = initWiFi(OPERATION_MODE_STA); // initializes WiFi
+  // Do not save the result: it may be the AP fallback rather than the mode the user chose
+  operationMode = startOperationMode(getNvsInt(PARAM_OPERATION_MODE, OPERATION_MODE_STA));
   flashMorseCode(String(operationMode));
   initFS(); // initializes filesystem
-
-  // ezTime initialization
-  if (operationMode == OPERATION_MODE_STA)
-  {
-    waitForSync(10); // Wait for 10 seconds to sync time
-    applyUserTimezone();
-  }
 
   // Web Server Root URL
   server.on("/", HTTP_GET, [](AsyncWebServerRequest *request)
@@ -77,6 +128,7 @@ void setup()
 
     values[PARAM_ALIGNMENT] = alignment;
     values[PARAM_RPM] = rpm;
+    values[PARAM_MIN_DIRECT_MOVE] = getNvsInt(PARAM_MIN_DIRECT_MOVE, DEFAULT_MIN_DIRECT_MOVE);
     values[PARAM_MODE] = mode;
     values[PARAM_NUM_UNITS] = numUnits;
     values[PARAM_TEXT] = text;
@@ -110,14 +162,25 @@ void setup()
 
   if (jsonObj.hasOwnProperty("rpm")) {
       JSONVar rpm = jsonObj["rpm"];
-      if (JSON.typeof(rpm) == "number") {
+      if (JSON.typeof(rpm) == "number" && (int)rpm >= MIN_RPM && (int)rpm <= MAX_RPM) {
           // Process the rpm value
           Serial.print("rpm set to: ");
           Serial.println(rpm);
           putNvsInt("rpm", rpm);
       } else {
           Serial.println("rpm is not a valid number.");
-          request->send(400, "application/json", "{\"error\":\"rpm must be a number\"}");
+          request->send(400, "application/json", "{\"error\":\"rpm must be a number from 1 to 12\"}");
+          return;
+      }
+  }
+
+  if (jsonObj.hasOwnProperty(PARAM_MIN_DIRECT_MOVE)) {
+      JSONVar minDirectMove = jsonObj[PARAM_MIN_DIRECT_MOVE];
+      if (JSON.typeof(minDirectMove) == "number" && (int)minDirectMove >= 1 && (int)minDirectMove <= MAX_MIN_DIRECT_MOVE) {
+          putNvsInt(PARAM_MIN_DIRECT_MOVE, minDirectMove);
+      } else {
+          Serial.println("minDirectMove is not a valid number.");
+          request->send(400, "application/json", "{\"error\":\"minDirectMove must be a number from 1 to 23\"}");
           return;
       }
   }
@@ -158,6 +221,7 @@ void setup()
 
   values[PARAM_ALIGNMENT] = alignment;
   values[PARAM_RPM] = rpm;
+  values[PARAM_MIN_DIRECT_MOVE] = getNvsInt(PARAM_MIN_DIRECT_MOVE, DEFAULT_MIN_DIRECT_MOVE);
   values[PARAM_MODE] = mode;
   values[PARAM_NUM_UNITS] = numUnits;
   values[PARAM_TEXT] = text;
@@ -226,7 +290,6 @@ void setup()
 
         JSONVar j;
         j["ssid"] = getNvsString("ssid");
-        j["password"] = getNvsString("password");
         j["ipAssignment"] = getNvsString("ipAssignment");
         j["ip"] = getNvsString("ip");
         j["subnet"] = getNvsString("subnet");
@@ -307,8 +370,6 @@ void setup()
         jsonString = "";
 
         // Main processing
-        UnitState *pendingUpdates = getPendingUpdates();
-
         if (JSON.typeof(jsonObj) == "undefined") {
             Serial.println("Parsing input failed!");
             request->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
@@ -336,9 +397,7 @@ void setup()
           }
 
           if (unitAddr != -1 && offset != -1 && magneticZeroPositionLetterIndex != -1) {
-              pendingUpdates[unitAddr].unitAddr = unitAddr;
-              pendingUpdates[unitAddr].offset = offset;
-              pendingUpdates[unitAddr].magneticZeroPositionLetterIndex = magneticZeroPositionLetterIndex;
+              stageUnitUpdate(unitAddr, offset, magneticZeroPositionLetterIndex);
           } else {
               Serial.println("Invalid unit address, offset or magneticZeroPositionLetterIndex");
               Serial.print("Unit address: ");
@@ -349,13 +408,11 @@ void setup()
               Serial.println(magneticZeroPositionLetterIndex);
           }
         }
-        unitUpdateFlag = true;
-        setPendingUpdates(pendingUpdates);
+        updatePendingUpdatesSerialized();
 
         AsyncWebServerResponse* response = request->beginChunkedResponse("application/json",
-                                          [](uint8_t* buffer, size_t maxLen, size_t index)
+                                          [jsonStringCache = getPendingUpdatesSerialized()](uint8_t* buffer, size_t maxLen, size_t index)
         {
-          String jsonStringCache = getPendingUpdatesSerialized();
           const char* jsonCChar = jsonStringCache.c_str();
           if (strlen(jsonCChar) <= index)
           {
@@ -381,9 +438,8 @@ void setup()
     // However, this impelmentation is not working as expected for MAX_NUM_UNITS=256
     // TODO: Fix this implementation
     AsyncWebServerResponse* response = request->beginChunkedResponse("application/json",
-                                      [](uint8_t* buffer, size_t maxLen, size_t index)
+                                      [jsonStringCache = getPendingUpdatesSerialized()](uint8_t* buffer, size_t maxLen, size_t index)
     {
-      String jsonStringCache = getPendingUpdatesSerialized();
       const char* jsonCChar = jsonStringCache.c_str();
       if (strlen(jsonCChar) <= index)
       {
@@ -408,16 +464,20 @@ void setup()
       delay(1000);
       ESP.restart(); });
 
-  Serial.println("HTTP server starting");
-  server.begin();
-  Serial.println("HTTP server started");
-  fetchAndSetUnitStates();
+  if (operationMode == OPERATION_MODE_STA || operationMode == OPERATION_MODE_AP)
+  {
+    Serial.println("HTTP server starting");
+    server.begin();
+    serverIsRunning = true;
+    Serial.println("HTTP server started");
+  }
+  if (operationMode != OPERATION_MODE_FOLLOWER)
+  {
+    fetchAndSetUnitStates();
+  }
   if (operationMode == OPERATION_MODE_STA)
   {
-    // Display the current IP address
-    showMessage(WiFi.localIP().toString());
-    // Delay for the user to check the IP address on display
-    delay(5000);
+    showIpAddress();
   }
   // LED_PIN=LOW means end of setup
   digitalWrite(LED_PIN, LOW);
@@ -428,9 +488,27 @@ void loop()
   // Reset loop delay
   long currentMillis = millis();
 
+  if (millis() - lastWifiRetryMillis >= WIFI_RETRY_INTERVAL_MILLIS)
+  {
+    lastWifiRetryMillis = millis();
+    if (operationMode == OPERATION_MODE_STA && WiFi.status() != WL_CONNECTED)
+    {
+      Serial.println("Lost connection, attempting to reconnect...");
+      WiFi.reconnect(); // Does not block
+    }
+    else if (operationMode == OPERATION_MODE_AP && getNvsInt(PARAM_OPERATION_MODE, OPERATION_MODE_STA) == OPERATION_MODE_STA && getNvsString("ssid") != "" && WiFi.softAPgetStationNum() == 0)
+    {
+      // In AP mode only as a fallback, and nobody is using it to change settings
+      // shortcut: blocks for about 10 seconds per attempt, use WIFI_AP_STA if that becomes a problem
+      Serial.println("In fallback AP mode, retrying STA mode...");
+      operationMode = startOperationMode(OPERATION_MODE_STA);
+    }
+  }
+
   // Check if the operation mode is changed
   if (digitalRead(MODE_PIN) == LOW)
   {
+    unsigned long pressedAtMillis = millis();
     delay(1000);
     if (digitalRead(MODE_PIN) == HIGH)
     {
@@ -440,16 +518,44 @@ void loop()
     else
     {
       Serial.println("Long press detected. Operation mode will change on button release.");
-      while (true)
+      while (digitalRead(MODE_PIN) == LOW)
       {
-        if (digitalRead(MODE_PIN) == HIGH)
+        delay(10);
+      }
+      if (operationMode == OPERATION_MODE_FOLLOWER && millis() - pressedAtMillis < FOLLOWER_EXIT_PRESS_MILLIS)
+      {
+        // Leaving follower mode by accident would put a second leader on the I2C bus
+        Serial.println("Still in follower mode. Hold the button for 10 seconds to leave it.");
+        return;
+      }
+      int requestedOperationMode = (operationMode + 1) % 4;
+      putNvsInt(PARAM_OPERATION_MODE, requestedOperationMode);
+      operationMode = startOperationMode(requestedOperationMode);
+      flashMorseCode(String(operationMode));
+
+      if (operationMode == OPERATION_MODE_STA || operationMode == OPERATION_MODE_AP)
+      {
+        if (!serverIsRunning)
         {
-          break;
+          server.begin();
+          serverIsRunning = true;
         }
       }
-      operationMode = initWiFi((operationMode + 1) % 3);
-      flashMorseCode(String(operationMode));
+      else
+      {
+        if (serverIsRunning)
+        {
+          server.end();
+          serverIsRunning = false;
+        }
+      }
     }
+  }
+
+  if (operationMode == OPERATION_MODE_FOLLOWER)
+  {
+    delay(1000);
+    return;
   }
 
   // Delay to not spam web requests
@@ -469,9 +575,8 @@ void loop()
       events(); // ezTime library function.
     }
 
-    if (unitUpdateFlag)
+    if (hasStagedUnitUpdates())
     {
-      unitUpdateFlag = false;
       // Make sure that the display is on the home position
       putNvsString("mode", "text");
       putNvsString("text", " ");
@@ -483,7 +588,7 @@ void loop()
     // Mode Selection
     String mode = getNvsString("mode");
     String alignment = getNvsString(PARAM_ALIGNMENT);
-    int rpm = getNvsInt("rpm");
+    int rpm = getNvsInt(PARAM_RPM, DEFAULT_RPM);
     switch (operationMode)
     {
     case OPERATION_MODE_STA:
@@ -580,7 +685,7 @@ void loop()
       {
         int rpm = -1;
         sscanf(input.c_str(), "rpm %d", &rpm);
-        if (0 < rpm && rpm <= 12)
+        if (MIN_RPM <= rpm && rpm <= MAX_RPM)
         {
           putNvsInt("rpm", rpm);
           return;
@@ -593,12 +698,9 @@ void loop()
         int unitAddr = -1;
         int offset = -1;
         sscanf(input.c_str(), "offset %d %d", &unitAddr, &offset);
-        if (unitAddr != -1 && offset != -1)
+        if (0 <= unitAddr && unitAddr < MAX_NUM_UNITS && offset != -1)
         {
-          UnitState *unitStates = getFetchedStates();
-          unitStates[unitAddr].offset = offset;
-          unitUpdateFlag = true;
-          setPendingUpdates(unitStates);
+          stageUnitUpdate(unitAddr, offset, unitStates[unitAddr].magneticZeroPositionLetterIndex);
           return;
         }
       }
@@ -617,11 +719,7 @@ void loop()
         if (unitAddr != -1 && magneticZeroPositionLetterIndex != -1)
         {
           int suggestedOffset = getSuggestedOffset(magneticZeroPositionLetterIndex);
-          UnitState *unitStates = getFetchedStates();
-          unitStates[unitAddr].magneticZeroPositionLetterIndex = magneticZeroPositionLetterIndex;
-          unitStates[unitAddr].offset = suggestedOffset;
-          unitUpdateFlag = true;
-          setPendingUpdates(unitStates);
+          stageUnitUpdate(unitAddr, suggestedOffset, magneticZeroPositionLetterIndex);
           return;
         }
       }

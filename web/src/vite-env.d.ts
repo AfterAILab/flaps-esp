@@ -7,6 +7,7 @@ type MetaValues = {
 type MainValues = {
 	alignment: string
 	rpm: number
+	minDirectMove: number
 	numUnits: number
 	mode: string
 	text: string
