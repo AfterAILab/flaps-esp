@@ -204,11 +204,12 @@ Triggers ESP chip restart.
 
 ## Operation Modes
 
-The device supports three operation modes:
+The device supports four operation modes:
 
 - `STA` (0) - Station mode (connects to WiFi)
 - `AP` (1) - Access Point mode (creates WiFi network)
 - `OFF` (2) - Offline mode (no WiFi)
+- `FOLLOWER` (3) - Follower mode (no WiFi, and the ESP does not drive the units). Hold the mode button for 10 seconds to leave it.
 
 ## Rate Limiting
 

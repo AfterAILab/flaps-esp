@@ -14,8 +14,8 @@ struct UnitState {
 void showMessage(String message);
 void setOfflineClock(char *clock);
 void showOfflineClock();
-UnitState *getPendingUpdates();
-void setPendingUpdates(UnitState *unitStates);
+void stageUnitUpdate(int unitAddr, int offset, int magneticZeroPositionLetterIndex);
+bool hasStagedUnitUpdates();
 UnitState *getFetchedStates();
 void fetchAndSetUnitStates();
 String getPendingUpdatesSerialized();

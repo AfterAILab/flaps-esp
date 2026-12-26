@@ -31,6 +31,14 @@
 #define OPERATION_MODE_STA 0
 #define OPERATION_MODE_AP 1
 #define OPERATION_MODE_OFF 2
+#define OPERATION_MODE_FOLLOWER 3
+
+#define FOLLOWER_EXIT_PRESS_MILLIS 10000
+#define WIFI_RETRY_INTERVAL_MILLIS 60000
+
+#define DEFAULT_RPM 10
+#define MIN_RPM 1
+#define MAX_RPM 12 // Keep in sync with the RPM input in web/src/App.tsx
 
 
 #ifndef DATE_FORMAT
@@ -41,6 +49,7 @@
 #define CLOCK_FORMAT "H:i"
 #endif
 
+#define PARAM_OPERATION_MODE "operationMode"
 #define PARAM_ALIGNMENT "alignment"
 #define PARAM_RPM "rpm"
 #define PARAM_MODE "mode"
