@@ -37,6 +37,11 @@
 #define WIFI_RETRY_INTERVAL_MILLIS 60000
 #define UNITS_STOP_TIMEOUT_MILLIS 30000
 
+// Moves shorter than this many flaps make an extra turn by a far letter, see extraTurn.h. 1 turns that off.
+#define DEFAULT_MIN_DIRECT_MOVE 8
+#define MAX_MIN_DIRECT_MOVE (NUM_FLAPS - NUM_FLAPS / 2) // 23, the distance from the far letter to the target. Keep in sync with web/src/App.tsx
+#define MOVE_START_TIMEOUT_MILLIS 6000
+
 #define DEFAULT_RPM 10
 #define MIN_RPM 1
 #define MAX_RPM 12 // Keep in sync with the RPM input in web/src/App.tsx
@@ -53,6 +58,7 @@
 #define PARAM_OPERATION_MODE "operationMode"
 #define PARAM_ALIGNMENT "alignment"
 #define PARAM_RPM "rpm"
+#define PARAM_MIN_DIRECT_MOVE "minDirectMove" // NVS keys are limited to 15 characters
 #define PARAM_MODE "mode"
 #define PARAM_NUM_UNITS "numUnits"
 #define PARAM_TEXT "text"

@@ -6,6 +6,7 @@
 #include "utils.h"
 #include "env.h"
 #include "letters.h"
+#include "extraTurn.h"
 #include "nvsUtils.h"
 
 /**
@@ -32,6 +33,11 @@ bool unitUpdateStaged[MAX_NUM_UNITS];
  * @purpose Guard pendingUpdates, unitUpdateStaged and pendingUpdatesSerialized, which the web server task and loop() share. Never hold it during I2C.
  */
 static std::mutex pendingUpdatesMutex;
+
+/**
+ * @purpose The letter each unit was last sent to
+ */
+static UnitMove unitMoves[MAX_NUM_UNITS];
 
 
 /**
@@ -103,6 +109,7 @@ void applyPendingUpdates()
       magneticZeroPositionLetterUpdateIndex = pendingUpdates[address].magneticZeroPositionLetterIndex;
     }
 
+    unitMoves[address] = {}; // The unit calibrates and stops at blank
     Serial.printf("Updating unit %d\n", address);
     Wire.beginTransmission(address);
     Wire.write(COMMAND_UPDATE_OFFSET);
@@ -148,15 +155,22 @@ void writeToUnit(int address, int letter, int flapRpm)
 
 /**
  * @caller setup() and loop() in ESP.ino
- * @purpose Decompose a message into individual letters and send each letter to a flap unit at a given RPM
+ * @purpose Decompose a message into individual letters and send each letter to a flap unit at a given RPM.
+ * Short moves go by a far letter, so call this repeatedly, after fetchAndSetUnitStates(), until it returns true: every unit has its final letter.
  */
-void showMessage(String message)
+bool showMessage(String message)
 {
   Serial.println("Entering showMessage function");
   int flapRpm = getNvsInt(PARAM_RPM, DEFAULT_RPM);
   if (flapRpm < MIN_RPM || flapRpm > MAX_RPM)
   {
     flapRpm = DEFAULT_RPM; // An RPM of 0 locks up the units
+  }
+
+  int minDirectMove = getNvsInt(PARAM_MIN_DIRECT_MOVE, DEFAULT_MIN_DIRECT_MOVE);
+  if (minDirectMove < 1 || minDirectMove > MAX_MIN_DIRECT_MOVE)
+  {
+    minDirectMove = DEFAULT_MIN_DIRECT_MOVE; // Above the maximum, a unit would go from one far letter to the next forever
   }
 
   // Format string per alignment choice
@@ -177,6 +191,7 @@ void showMessage(String message)
 
   int numUnits = getNvsInt(PARAM_NUM_UNITS, 1);
   Serial.printf("rpm: %d, numUnits: %d, input message: %s, aligned message: %s\n", flapRpm, numUnits, message.c_str(), alignedMessage.c_str());
+  bool allSent = true;
   for (int i = 0; i < numUnits; i++)
   {
     char letter = alignedMessage[i];
@@ -192,9 +207,12 @@ void showMessage(String message)
     // only write to unit if char exists in letter array
     if (letterPosition != -1)
     {
-      writeToUnit(i, letterPosition, flapRpm);
+      int letterToSend = nextLetterToSend(unitMoves[i], letterPosition, minDirectMove, fetchedStates[i].rotating, millis());
+      writeToUnit(i, letterToSend, flapRpm);
+      allSent = allSent && letterToSend == letterPosition;
     }
   }
+  return allSent;
 }
 
 /**

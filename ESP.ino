@@ -47,8 +47,9 @@ int startOperationMode(int requestedOperationMode)
 /**
  * @caller showIpAddress()
  * @purpose Wait until no unit reports that it is moving. Units also report this while calibrating after power-up.
+ * If a message is given, keep sending it until every unit has got its final letter.
  */
-void waitForUnitsToStop()
+void waitForUnitsToStop(String message = "")
 {
   unsigned long startedAtMillis = millis();
   bool anyRotating;
@@ -56,7 +57,7 @@ void waitForUnitsToStop()
   {
     delay(500); // Also gives the units time to start moving
     fetchAndSetUnitStates();
-    anyRotating = false;
+    anyRotating = message.length() > 0 && !showMessage(message);
     for (int i = 0; i < MAX_NUM_UNITS; i++)
     {
       anyRotating = anyRotating || getFetchedStates()[i].rotating;
@@ -75,8 +76,9 @@ void showIpAddress()
   waitForUnitsToStop();
   for (int start = 0; start < ip.length(); start += numUnits)
   {
-    showMessage(ip.substring(start, start + numUnits));
-    waitForUnitsToStop();
+    String part = ip.substring(start, start + numUnits);
+    showMessage(part);
+    waitForUnitsToStop(part);
     // Delay for the user to read it
     delay(5000);
   }
@@ -126,6 +128,7 @@ void setup()
 
     values[PARAM_ALIGNMENT] = alignment;
     values[PARAM_RPM] = rpm;
+    values[PARAM_MIN_DIRECT_MOVE] = getNvsInt(PARAM_MIN_DIRECT_MOVE, DEFAULT_MIN_DIRECT_MOVE);
     values[PARAM_MODE] = mode;
     values[PARAM_NUM_UNITS] = numUnits;
     values[PARAM_TEXT] = text;
@@ -171,6 +174,17 @@ void setup()
       }
   }
 
+  if (jsonObj.hasOwnProperty(PARAM_MIN_DIRECT_MOVE)) {
+      JSONVar minDirectMove = jsonObj[PARAM_MIN_DIRECT_MOVE];
+      if (JSON.typeof(minDirectMove) == "number" && (int)minDirectMove >= 1 && (int)minDirectMove <= MAX_MIN_DIRECT_MOVE) {
+          putNvsInt(PARAM_MIN_DIRECT_MOVE, minDirectMove);
+      } else {
+          Serial.println("minDirectMove is not a valid number.");
+          request->send(400, "application/json", "{\"error\":\"minDirectMove must be a number from 1 to 23\"}");
+          return;
+      }
+  }
+
   if (jsonObj.hasOwnProperty("mode")) {
       putNvsString("mode", (const char*) jsonObj["mode"]);
       Serial.print("Mode set to: ");
@@ -207,6 +221,7 @@ void setup()
 
   values[PARAM_ALIGNMENT] = alignment;
   values[PARAM_RPM] = rpm;
+  values[PARAM_MIN_DIRECT_MOVE] = getNvsInt(PARAM_MIN_DIRECT_MOVE, DEFAULT_MIN_DIRECT_MOVE);
   values[PARAM_MODE] = mode;
   values[PARAM_NUM_UNITS] = numUnits;
   values[PARAM_TEXT] = text;

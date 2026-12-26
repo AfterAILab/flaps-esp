@@ -11,7 +11,7 @@ struct UnitState {
     unsigned long lastResponseAtMillis; // millis() when the last response was received. Wraps around every 49 days.
 };
 
-void showMessage(String message);
+bool showMessage(String message);
 void setOfflineClock(char *clock);
 void showOfflineClock();
 void stageUnitUpdate(int unitAddr, int offset, int magneticZeroPositionLetterIndex);

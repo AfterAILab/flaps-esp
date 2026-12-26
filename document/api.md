@@ -43,6 +43,7 @@ Returns the current display configuration.
 {
 	"alignment": "string", // Text alignment ("left", "center", "right")
 	"rpm": "number", // Rotation speed in RPM (1-12)
+	"minDirectMove": "number", // Moves of fewer flaps than this make an extra turn (1-23, 1 = never)
 	"mode": "string", // Display mode ("text", "date", "clock")
 	"numUnits": "number", // Number of connected display units (0-128)
 	"text": "string" // Text to display (meaningful only if mode="text")
@@ -59,6 +60,7 @@ Updates display configuration.
 {
 	"alignment": "string", // Optional: Text alignment
 	"rpm": "number", // Optional: Rotation speed
+	"minDirectMove": "number", // Optional: Shortest move, in flaps, made without an extra turn
 	"mode": "string", // Optional: Display mode
 	"numUnits": "number", // Optional: Number of units
 	"text": "string" // Optional: Text to display (required if mode="text")
