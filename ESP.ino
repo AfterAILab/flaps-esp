@@ -44,6 +44,44 @@ int startOperationMode(int requestedOperationMode)
   return mode;
 }
 
+/**
+ * @caller showIpAddress()
+ * @purpose Wait until no unit reports that it is moving. Units also report this while calibrating after power-up.
+ */
+void waitForUnitsToStop()
+{
+  unsigned long startedAtMillis = millis();
+  bool anyRotating;
+  do
+  {
+    delay(500); // Also gives the units time to start moving
+    fetchAndSetUnitStates();
+    anyRotating = false;
+    for (int i = 0; i < MAX_NUM_UNITS; i++)
+    {
+      anyRotating = anyRotating || getFetchedStates()[i].rotating;
+    }
+  } while (anyRotating && millis() - startedAtMillis < UNITS_STOP_TIMEOUT_MILLIS);
+}
+
+/**
+ * @caller setup()
+ * @purpose Show the IP address, in several parts if it is longer than the display
+ */
+void showIpAddress()
+{
+  String ip = WiFi.localIP().toString();
+  int numUnits = max(1, getNvsInt(PARAM_NUM_UNITS, 1));
+  waitForUnitsToStop();
+  for (int start = 0; start < ip.length(); start += numUnits)
+  {
+    showMessage(ip.substring(start, start + numUnits));
+    waitForUnitsToStop();
+    // Delay for the user to read it
+    delay(5000);
+  }
+}
+
 void setup()
 {
   // Serial port for debugging purposes
@@ -424,10 +462,7 @@ void setup()
   }
   if (operationMode == OPERATION_MODE_STA)
   {
-    // Display the current IP address
-    showMessage(WiFi.localIP().toString());
-    // Delay for the user to check the IP address on display
-    delay(5000);
+    showIpAddress();
   }
   // LED_PIN=LOW means end of setup
   digitalWrite(LED_PIN, LOW);
